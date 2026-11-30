@@ -1,0 +1,17 @@
+{
+  "name": "encrypted-drive-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "test": "node test/roundtrip.mjs"
+  },
+  "dependencies": {
+    "hash-wasm": "^4.11.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.2"
+  }
+}
