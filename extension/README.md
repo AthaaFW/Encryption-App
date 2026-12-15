@@ -1,83 +1,75 @@
-# Porting Kripto (JavaScript)
+# Encrypted Drive — Chrome Extension
 
-Modul ini adalah port dari `encrypt.py` / `decrypt.py` ke JavaScript dengan format
-chunked
+Extension Manifest V3 untuk enkripsi/dekripsi berkas secara client-side
+(**AES-256-GCM + Argon2id**) sebelum diunggah ke Google Drive. Password dan kunci
+tidak pernah meninggalkan perangkat; Google Drive hanya menyimpan ciphertext.
 
-## Berkas
+## Struktur
 
 | Berkas | Fungsi |
 | --- | --- |
-| `crypto.js` | Inti: `encryptFile()` / `decryptFile()` + spesifikasi format |
+| `manifest.json` | Konfigurasi MV3: side panel, `identity`, OAuth `drive.file` |
+| `background.js` | Membuka side panel saat ikon toolbar diklik |
+| `popup.html` / `popup.css` / `popup.js` | UI side panel (hasil integrasi dari `encrypted-drive-frontend`) |
+| `adapter.js` | **Titik integrasi**: menghubungkan UI ke kripto worker + Drive API |
+| `crypto.js` | Port `encrypt.py`/`decrypt.py` dengan format chunked 1 MiB |
 | `crypto-worker.js` | Wrapper Web Worker agar Argon2id (64 MB) tidak membekukan UI |
+| `drive.js` | Google Drive REST v3 + `chrome.identity` (token, upload resumable, list, download, delete) |
 | `test/roundtrip.mjs` | Test round-trip, password salah, tampering, truncation |
-| `build.mjs` | Bundle worker (+ `hash-wasm`) dengan esbuild |
+| `build.mjs` | Bundle `crypto-worker.js` (+ `hash-wasm`) ke `dist/` |
 
-## API
+## Instalasi
 
-```js
-import { encryptFile, decryptFile } from "./crypto.js";
-
-const encryptedBlob = await encryptFile(file, password, {
-  chunkSize: 1024 * 1024,          // opsional, default 1 MiB
-  onProgress: (ratio) => {},       // opsional, 0..1
-});
-
-const plainBlob = await decryptFile(encryptedBlob, password, {
-  onProgress: (ratio) => {},
-});
+```bash
+npm install          # pasang hash-wasm + esbuild
+npm test             # verifikasi kripto (round-trip + negative cases)
+npm run build        # WAJIB -> dist/crypto-worker.bundle.js
 ```
 
-`file` bisa `File` atau `Blob`. `password` string atau `Uint8Array`. Fungsi
-mengembalikan `Blob` (`application/octet-stream`).
+> `dist/` di-ignore git. Setiap clone baru **harus** menjalankan `npm run build`
+> sebelum extension dimuat, jika tidak worker kripto gagal dimuat.
 
-## Protokol Web Worker
+Lalu di Chrome:
 
-`crypto-worker.js` menerima pesan dan membalas dengan `id` yang sama:
+1. Buka `chrome://extensions/`, aktifkan **Developer mode**.
+2. **Load unpacked** → pilih folder `extension/` (folder yang berisi `manifest.json`).
+3. Salin **Extension ID** yang muncul.
+4. Di [Google Cloud Console](https://console.cloud.google.com/):
+   - Aktifkan **Google Drive API**.
+   - Buat **OAuth client ID** tipe *Chrome Extension*, isi Application ID dengan Extension ID langkah 3.
+   - Tempel `client_id` ke `manifest.json` → `oauth2.client_id`.
+5. Klik **Reload** pada kartu extension di `chrome://extensions/`.
+6. Klik ikon extension → side panel terbuka → **Hubungkan** akun Google.
 
-```js
-const worker = new Worker("crypto-worker.bundle.js", { type: "module" });
+## Alur kerja
 
-worker.postMessage({ id: 1, type: "encrypt", file, password });
-// balasan:
-// { id: 1, kind: "progress", progress: 0.42 }
-// { id: 1, kind: "done", blob }        // Blob hasil
-// { id: 1, kind: "error", error }      // pesan error
-
-worker.postMessage({ id: 2, type: "decrypt", blob, password });
-```
-
-Untuk `type: "decrypt"` field-nya `blob` (bukan `file`).
+- **Enkripsi**: pilih berkas → password → `crypto.js` mengenkripsi per chunk di
+  Web Worker → `drive.js` mengunggah resumable → nama asli, MIME, dan ukuran asli
+  disimpan di `appProperties` Drive (nama berkas di Drive menjadi `<nama>.enc`).
+- **Dekripsi dari Drive**: daftar diambil via query
+  `appProperties has { key='enc' and value='v1' }` → unduh → dekripsi di worker →
+  tombol **Unduh hasil** menyimpan plaintext.
+- **Dekripsi lokal**: pilih berkas `.enc` dari perangkat; format dikenali lewat
+  magic header, bukan ekstensi.
 
 ## Format berkas (chunked, self-describing)
 
 ```
-[header 58 byte]
-[chunk0: ciphertext || tag(16)]
-[chunk1: ciphertext || tag(16)]
-...
+[header 58 byte][chunk0: ciphertext||tag(16)][chunk1]...
 ```
 
-Header big-endian, 58 byte: magic `"ENCCRYPT"`, version, id cipher/KDF, saltLen,
-Argon2 (iterations/parallelism/memoryCost), keyLen, chunkSize, totalPlaintextSize,
-noncePrefix(8), salt(16). Detail offset ada di komentar atas `crypto.js`.
-
-- **KDF**: Argon2id, `iterations=3`, `parallelism=4`, `memory=65536 KiB` (64 MB), key 32 byte.
+- **KDF**: Argon2id, iterations=3, parallelism=4, memory=64 MiB, key 32 byte.
 - **Cipher**: AES-256-GCM, nonce per chunk = `noncePrefix(8) || counter(4 BE)`.
-- **AAD per chunk**: `SHA-256(header) || counter(4 BE) || finalFlag(1)` — mengikat header,
-  urutan chunk, dan mencegah truncation/reorder.
-- **Metadata asli** (nama file, mime) tidak disimpan di berkas; simpan di tempat lain
-  (mis. `appProperties` Drive) dan pakai saat menyimpan hasil dekripsi.
+- **AAD per chunk**: `SHA-256(header) || counter(4 BE) || finalFlag(1)` — mengikat
+  header dan urutan chunk sehingga truncation/reorder terdeteksi.
+- **Nonce unik per berkas**, salt 16 byte acak.
 
-> Catatan: format single-blob lama (`salt||nonce||ciphertext`) **tidak** kompatibel
-> dengan format chunked ini. `encrypt.py`/`decrypt.py` masih memakai format lama.
+## Catatan keamanan & batasan
 
-## Build & test
-
-```bash
-npm install
-npm test        # validasi round-trip + negative cases
-npm run build   # -> dist/crypto-worker.bundle.js
-```
-
-`hash-wasm` harus di-bundle (tidak boleh di-load dari CDN) karena kebijakan CSP
-Manifest V3 melarang remote code di extension.
+- Password hanya ada di memori; tidak disimpan, tidak dikirim, tidak di-log.
+- Dekripsi gagal (autentikasi GCM) bila password salah atau ciphertext diubah.
+- Proses berjalan di side panel; **menutup panel saat proses berlangsung akan
+  membatalkan** enkripsi/unggah.
+- `encrypt.py` / `decrypt.py` di root repo masih memakai format single-blob lama
+  (`salt||nonce||ciphertext`) dan **tidak kompatibel** dengan format chunked ini.
+- Proyek ini untuk penelitian; belum di-audit untuk produksi.

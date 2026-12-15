@@ -1,5 +1,10 @@
 # Encrypted Drive — Frontend Popup
 
+> **Catatan integrasi:** folder ini adalah prototipe UI (adapter masih simulasi).
+> Versi yang sudah terintegrasi penuh dengan kripto AES-256-GCM + Argon2id dan
+> Google Drive API ada di **`../extension/`** — muat folder itu sebagai
+> *Load unpacked*, bukan folder ini.
+
 Prototipe frontend Chrome Extension (Manifest V3) untuk penelitian **Pengembangan Extension Browser untuk Enkripsi dan Dekripsi File Menggunakan AES-256-GCM dan Argon2id Guna Meningkatkan Keamanan Data pada Cloud Storage**.
 
 ## Instalasi
